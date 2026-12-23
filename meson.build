@@ -1,4 +1,4 @@
-project('edengnn', 'c', 'fortran', version: '0.1.1')
+project('edengnn', 'c', 'fortran', version: '0.1.2')
 
 py_mod = import('python')
 py = py_mod.find_installation(pure: false)
