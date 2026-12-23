@@ -117,6 +117,10 @@ data:
   # [default]
   num_workers: 4
 
+  # [default] Prediction output processes per rank and maximum outstanding writes.
+  n_writers: 2
+  write_queue_size: 6
+
   # [check train] True if run.task = 1
   use_bin: False 
 
