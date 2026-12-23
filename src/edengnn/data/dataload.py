@@ -209,7 +209,8 @@ class DensityDataset(torch.utils.data.Dataset):
         )
         nbr_shift = cell_shift @ cell  # convert to Cartesian
         pos_n, grid = pos2n(cell, grid_shape, pos)
-        map_probe, edge_vec_probes = get_mask_r(cell, grid_shape, self.radius)
+        max_offset = np.linalg.norm(pos - pos_n @ grid, axis=1).max()
+        map_probe, edge_vec_probes = get_mask_r(cell, grid_shape, self.radius + max_offset)
         npb = len(map_probe)
 
         n1, n2, n3 = grid_shape
