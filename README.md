@@ -5,7 +5,6 @@
 
 ---
 
-- [Documentation](#documentation)
 - [Features](#features)
 - [Installation](#installation)
 - [Usage](#-usage)
@@ -17,10 +16,6 @@
 - [Citation](#citation)
 
 ---
-
-## Documentation
-
-[Documentation](https://rubenlee11.github.io/EdenGNN/)
 
 ## Features
 
