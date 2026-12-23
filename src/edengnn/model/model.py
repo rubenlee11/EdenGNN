@@ -244,6 +244,9 @@ class DensityLayer(torch.nn.Module):
 
             p = torch.cat(chunks, dim=0)
 
+        # Species embeddings can give nonzero contributions outside the cutoff.
+        p = p.masked_fill(probe_length >= self.cutoff, 0.0)
+
         # ----------------------------------------------------------------------
         # wrap atom grids under PBC to density
         # ----------------------------------------------------------------------
