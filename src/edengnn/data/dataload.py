@@ -1,11 +1,12 @@
 import torch, os, pathlib
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from vesin import NeighborList
 from pymatgen.core import Structure
 from torch.utils.data import DataLoader
 from torch_geometric.data import Batch, Data
 from edengnn.data.io.vasp.parse_density import _read_chgcar, parse_aug
-from edengnn.data.io.utils import get_mask_r, pos2n
+from edengnn.data.io.utils import get_mask_r, pos2n, utils
 
 """-----------------------------------------------------------------------------
 
@@ -26,6 +27,38 @@ def _collate_structures(samples):
     batch = Batch.from_data_list(graphs)
     batch.structures = [Batch.from_data_list([sample]) for sample in samples]
     return batch
+
+
+class ProbeBatches(torch.utils.data.Dataset):
+    """Pack consecutive structures, keeping oversized structures on their own."""
+
+    def __init__(self, dataset, batch_size, max_probes, num_workers=0):
+        if batch_size < 1 or max_probes < 1:
+            raise ValueError("batch_size and max_batch_probes must be positive")
+        self.dataset = dataset
+        self.batches = []
+        indices = range(len(dataset))
+        if num_workers and dataset.dft_software == "abacus":
+            with ThreadPoolExecutor(num_workers) as pool:
+                counts = list(pool.map(dataset.probe_count, indices))
+        else:
+            counts = map(dataset.probe_count, indices)
+
+        start = total = 0
+        for i, count in enumerate(counts):
+            if i > start and (i - start == batch_size or total + count > max_probes):
+                self.batches.append(range(start, i))
+                start = i
+                total = 0
+            total += count
+        if start < len(dataset):
+            self.batches.append(range(start, len(dataset)))
+
+    def __len__(self):
+        return len(self.batches)
+
+    def __getitem__(self, index):
+        return [self.dataset[i] for i in self.batches[index]]
 
 
 def get_loader(cfg, stage, io_dft):
@@ -52,13 +85,23 @@ def get_loader(cfg, stage, io_dft):
         )
     elif cfg.model.task == 3:
         dataset = OperatorDataset(path, cfg.model.atom.edge.cutoff, io_dft=io_dft)
+    num_workers = cfg.data.get("num_workers", 0)
+    batch_size = cfg.data.batch_size
+    max_probes = cfg.data.get("max_batch_probes")
+    if (
+        max_probes is not None
+        and stage != "predict"
+        and isinstance(dataset, DensityDataset)
+    ):
+        dataset = ProbeBatches(dataset, batch_size, max_probes, num_workers)
+        batch_size = None  # Each item is already a list of structures.
     return DataLoader(
         dataset,
-        batch_size=cfg.data.batch_size,
+        batch_size=batch_size,
         collate_fn=_collate_structures,
-        num_workers=cfg.data.get("num_workers", 0),
+        num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True if cfg.data.get("num_workers", 0) > 0 else False,
+        persistent_workers=num_workers > 0,
     )
 
 
@@ -194,6 +237,19 @@ class DensityDataset(torch.utils.data.Dataset):
     def __len__(self):
         return len(self.paths)
 
+    def _probe_geometry(self, cell, grid_shape, pos):
+        pos_n, grid = pos2n(cell, grid_shape, pos)
+        max_offset = np.linalg.norm(pos - pos_n @ grid, axis=1).max()
+        return pos_n, grid, self.radius + max_offset
+
+    def probe_count(self, index):
+        """Count atom-probe pairs with the same cutoff padding as the density layer."""
+        if self.dft_software != "abacus":
+            return self[index].npb_total
+        cell, shape, pos = self.io_dft.read_grid_geometry(self.paths[index])
+        _, grid, radius = self._probe_geometry(cell, shape, pos)
+        return len(pos) * utils.count_grid(radius, grid.T)[0]
+
     def __getitem__(self, index):
         path = self.paths[index]
 
@@ -223,9 +279,8 @@ class DensityDataset(torch.utils.data.Dataset):
             points=pos, box=cell, periodic=True, quantities="PDS"
         )
         nbr_shift = cell_shift @ cell  # convert to Cartesian
-        pos_n, grid = pos2n(cell, grid_shape, pos)
-        max_offset = np.linalg.norm(pos - pos_n @ grid, axis=1).max()
-        map_probe, edge_vec_probes = get_mask_r(cell, grid_shape, self.radius + max_offset)
+        pos_n, grid, radius = self._probe_geometry(cell, grid_shape, pos)
+        map_probe, edge_vec_probes = get_mask_r(cell, grid_shape, radius)
         npb = len(map_probe)
 
         n1, n2, n3 = grid_shape

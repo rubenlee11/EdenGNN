@@ -128,6 +128,10 @@ data:
   # Probe chunks are per structure, so larger batches require more memory.
   batch_size: 1
 
+  # [default] Optional atom-probe pair budget per density training/validation batch.
+  # batch_size caps structures per batch. Oversized structures run alone.
+  max_batch_probes: null
+
 optimize:
   # [check train] loss_train = \sum_i weight_train_i * loss_i
   # loss_val = \sum_i weight_val_i * loss_i
@@ -199,9 +203,8 @@ model:
   # predict VASP CHGCAR. Otherwise set it False.
   use_sad: False
 
-  # [check train] Maximum number of probe points per training chunk. Should be
-  # set close to the OOM value to improve speed.
-  # (depends on your GPU, 20,000,000 works for A800 GPU which has 80G VRAM).
+  # [check train] Per-structure atom-probe pair limit for training chunks.
+  # Larger structures use checkpointing. Control batch totals with max_batch_probes.
   chunk_size_train: 2000000
 
   # [check] Maximum number of probe points per prediction chunk.

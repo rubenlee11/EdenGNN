@@ -43,6 +43,19 @@ class IO_Abacus:
             with self.path_pp.open() as f:
                 self.pseudo_files = json.load(f)
 
+    def read_grid_geometry(self, path):
+        """Read only the cube header for batch planning (lengths in Å)."""
+        filename = os.path.join(path, f"OUT.{self.prefix}", "chgdelta.cube")
+        with open(filename) as f:
+            next(f)
+            next(f)
+            n_atoms = int(next(f).split()[0])
+            axes = np.array([next(f).split() for _ in range(3)], dtype=float)
+            pos = np.array([next(f).split()[2:5] for _ in range(n_atoms)], dtype=float)
+        shape = axes[:, 0].astype(int)
+        cell = axes[:, 1:] * shape[:, None] * BOHR
+        return cell, shape, pos * BOHR
+
     def read_data(self, path):
         name = pathlib.Path(path).stem
         if self.stage == "train":
