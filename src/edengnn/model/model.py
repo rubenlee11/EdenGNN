@@ -127,11 +127,11 @@ class DensityLayer(torch.nn.Module):
         radial_filters = self.edge_net(radial_embedding).reshape(
             n_atom, n_probe, self.n_channels, self.l_max + 1
         )
-        terms = []
+        hY = []
         for l in range(self.l_max + 1):
             sl = slice(l * l, (l + 1) * (l + 1))
-            terms.append(torch.bmm(Y_lm[:, :, sl], h_clm[:, :, sl].transpose(1, 2)))
-        return (torch.stack(terms, dim=-1) * radial_filters).sum(dim=(-1, -2))
+            hY.append(torch.bmm(Y_lm[:, :, sl], h_clm[:, :, sl].transpose(1, 2)))
+        return (torch.stack(hY, dim=-1) * radial_filters).sum(dim=(-1, -2))
 
     def forward(self, data, batch=None):
         """---------------------------------------------------------------------
