@@ -124,8 +124,8 @@ data:
   # [check train] True if run.task = 1
   use_bin: False 
 
-  # [default] Currently EdenGNN only supports batch size = 1. batch > 1 will 
-  # raise errors. You can use muiltiple GPUs (DDP mode) to effectively increase the batch size.
+  # [default] Structures per GPU. Losses are averaged over structures.
+  # Probe chunks are per structure, so larger batches require more memory.
   batch_size: 1
 
 optimize:

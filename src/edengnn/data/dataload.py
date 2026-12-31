@@ -2,8 +2,8 @@ import torch, os, pathlib
 import numpy as np
 from vesin import NeighborList
 from pymatgen.core import Structure
-from torch_geometric.loader import DataLoader
-from torch_geometric.data import Data
+from torch.utils.data import DataLoader
+from torch_geometric.data import Batch, Data
 from edengnn.data.io.vasp.parse_density import _read_chgcar, parse_aug
 from edengnn.data.io.utils import get_mask_r, pos2n
 
@@ -12,6 +12,20 @@ from edengnn.data.io.utils import get_mask_r, pos2n
 Create PyTorch dataset and dataloader.
 
 -----------------------------------------------------------------------------"""
+
+
+def _collate_structures(samples):
+    """Batch disconnected atom graphs while keeping each FFT grid separate."""
+    if len(samples) == 1:
+        return Batch.from_data_list(samples)
+
+    graphs = [
+        Data(z=s.z, pos=s.pos, edge_index=s.edge_index, nbr_shift=s.nbr_shift)
+        for s in samples
+    ]
+    batch = Batch.from_data_list(graphs)
+    batch.structures = [Batch.from_data_list([sample]) for sample in samples]
+    return batch
 
 
 def get_loader(cfg, stage, io_dft):
@@ -41,6 +55,7 @@ def get_loader(cfg, stage, io_dft):
     return DataLoader(
         dataset,
         batch_size=cfg.data.batch_size,
+        collate_fn=_collate_structures,
         num_workers=cfg.data.get("num_workers", 0),
         pin_memory=True,
         persistent_workers=True if cfg.data.get("num_workers", 0) > 0 else False,

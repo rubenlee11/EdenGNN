@@ -399,8 +399,7 @@ class EfficientDensity(torch.nn.Module):
         aug_tensor = data["node_aug"]
         output["aug_tensor"] = aug_tensor
 
-    def forward(self, data, batch=None):
-        self.representation(data)
+    def _readout(self, data):
         output = {}
 
         if self.task == 0:
@@ -411,3 +410,19 @@ class EfficientDensity(torch.nn.Module):
                 self._cal_density(data, output)
 
         return output
+
+    def forward(self, data, batch=None):
+        """Return one output dict or a list in structure order for a mixed batch."""
+        self.representation(data)
+        if "structures" not in data:
+            return self._readout(data)
+
+        outputs = []
+        start = 0
+        for structure in data.structures:
+            end = start + structure.num_nodes
+            for key in (AtomicDataDict.NODE_FEATURES_KEY, AtomicDataDict.NODE_ATTRS_KEY):
+                structure[key] = data[key][start:end]
+            outputs.append(self._readout(structure))
+            start = end
+        return outputs

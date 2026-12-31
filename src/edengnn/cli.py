@@ -73,12 +73,13 @@ class Model(L.LightningModule):
     def forward(self, batch):
         return self.model(batch)
 
-    def training_step(self, batch, batch_idx):
-        """
-        I mask the augmentation occupancy after model output, because it is more
-        convenient to recover chgcar format with irreps form than with compact form.
-        """
+    def _structure_outputs(self, batch):
         output = self(batch)
+        if "structures" in batch:
+            return zip(batch.structures, output, strict=True)
+        return [(batch, output)]
+
+    def _training_loss(self, batch, output):
         loss = 0
 
         for key, value in output.items():
@@ -91,9 +92,16 @@ class Model(L.LightningModule):
                 pred = value.flatten()[mask]
                 loss += loss_fn(target, pred) * weight
             elif key == "total_charge":
-                loss += loss_fn(batch["grid_func_out"].mean()* batch["volume"][0], value) * weight
+                target = batch["grid_func_out"].mean() * batch["volume"]
+                loss += loss_fn(target, value) * weight
             else:
                 loss += loss_fn(batch[key], value) * weight
+
+        return loss
+
+    def training_step(self, batch, batch_idx):
+        losses = [self._training_loss(*pair) for pair in self._structure_outputs(batch)]
+        loss = torch.stack(losses).mean()
 
         if self.global_step % self.log_every_n_steps == 0:
             self.wandb_run.log(
@@ -110,9 +118,7 @@ class Model(L.LightningModule):
 
         return loss
 
-    def validation_step(self, batch, batch_idx):
-
-        output = self(batch)
+    def _validation_losses(self, batch, output):
         losses = {}
         for key, value in output.items():
             if key == "grid_func_out":
@@ -122,7 +128,8 @@ class Model(L.LightningModule):
                     * batch["dvolume"][0]
                 )
             elif key == "total_charge":
-                losses[key] = self.loss_fn["L1"](value, batch["grid_func_out"].mean() * batch["volume"][0])
+                target = batch["grid_func_out"].mean() * batch["volume"]
+                losses[key] = self.loss_fn["L1"](value, target)
             elif key in self.mask_map:
                 mask = batch[self.mask_map[key]]
                 tar = batch[key].flatten()[mask]
@@ -134,6 +141,16 @@ class Model(L.LightningModule):
                 self.parity_data[key]["targets"].append(tar[plot_idx].detach().cpu())
                 self.parity_data[key]["preds"].append(pre[plot_idx].detach().cpu())
 
+        return losses
+
+    def validation_step(self, batch, batch_idx):
+        results = [
+            self._validation_losses(*pair) for pair in self._structure_outputs(batch)
+        ]
+        losses = {
+            key: torch.stack([result[key] for result in results]).mean()
+            for key in results[0]
+        }
         info_log = f"[Validation] Epoch {self.current_epoch + 1}, "
         loss = 0
         for k, v in losses.items():
@@ -195,7 +212,10 @@ class Model(L.LightningModule):
         torch.cuda.empty_cache()
 
     def predict_step(self, batch, batch_idx):
-        output = self(batch)
+        results = [self._prediction(*pair) for pair in self._structure_outputs(batch)]
+        return results[0] if len(results) == 1 else results
+
+    def _prediction(self, batch, output):
         self.logger_.info(f"[Predict], name: {batch["name"]}")
         result = {
             "name": batch["name"][0],
@@ -339,6 +359,10 @@ class DensityWriter(L.Callback):
     def on_predict_batch_end(
         self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0
     ):
+        for result in outputs if isinstance(outputs, list) else [outputs]:
+            self._submit(result)
+
+    def _submit(self, outputs):
         if len(self.pending) >= self.capacity:
             self.pending.popleft().result()
         args = (outputs[key] for key in self.keys)
