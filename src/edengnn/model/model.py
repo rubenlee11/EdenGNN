@@ -58,12 +58,6 @@ class DensityLayer(torch.nn.Module):
             ]
         )
 
-        # l_index for spherical harmonics l wise product
-        index = []
-        for l in range(self.l_max + 1):
-            index += [l] * (2 * l + 1)
-        self.l_index = torch.tensor(index)
-
         # reshape_index for reshape irreps feature
         index = [[] for _ in range(n_channels)]
         idx = 0
@@ -126,22 +120,18 @@ class DensityLayer(torch.nn.Module):
         out_shape = shape[:-1] + (self.n_channels, self.reshape_index.shape[1])
         return out.reshape(out_shape)
 
-    def compute_chunk(self, pe_c, pl_c, z_c, h_c):
-        len_c = pe_c.shape[0]
-        n_probe = pe_c.shape[1]
-
-        Y_lm_c = self.spharm_edges_probe(pe_c)
-        radial_embedding_c = torch.cat((self.radial_basis_probe(pl_c), z_c), dim=-1)
-        radial_filters_c = self.edge_net(radial_embedding_c).reshape(
-            len_c, n_probe, self.n_channels, self.l_max + 1
+    def compute_chunk(self, Y_lm, radial_basis, z_embedding, h_clm):
+        """Contract m within each l before multiplying the radial filters."""
+        n_atom, n_probe = Y_lm.shape[:2]
+        radial_embedding = torch.cat((radial_basis, z_embedding), dim=-1)
+        radial_filters = self.edge_net(radial_embedding).reshape(
+            n_atom, n_probe, self.n_channels, self.l_max + 1
         )
-
-        p_c = torch.einsum(
-            "ipl,ipl->ip",
-            (h_c[:, None, :, :] * radial_filters_c[..., self.l_index]).sum(dim=-2),
-            Y_lm_c,
-        )
-        return p_c
+        terms = []
+        for l in range(self.l_max + 1):
+            sl = slice(l * l, (l + 1) * (l + 1))
+            terms.append(torch.bmm(Y_lm[:, :, sl], h_clm[:, :, sl].transpose(1, 2)))
+        return (torch.stack(terms, dim=-1) * radial_filters).sum(dim=(-1, -2))
 
     def forward(self, data, batch=None):
         """---------------------------------------------------------------------
@@ -188,61 +178,28 @@ class DensityLayer(torch.nn.Module):
         probe_edge = data["edge_vec_probes"][None, :, :] - pos_res[:, None, :]
         probe_edge = probe_edge[:, :, self.coord_change]
         probe_length = torch.linalg.norm(probe_edge, dim=-1)
-        n_atom, n_probe = data["nat"], data["npb"]
-
-        # probe radial filters
+        n_atom, n_probe = probe_length.shape
         z_embedding = self.z_net(data[AtomicDataDict.NODE_ATTRS_KEY])[
             :, None, :
-        ].expand(-1, data["npb"], -1)
-        # ----------------------------------------------------------------------
-        # apply spherical harmonics expansion
-        # ----------------------------------------------------------------------
-        if self.training:
-            chunk_size = self.chunk_size_train
-        else:
-            chunk_size = self.chunk_size_predict
-        if data["npb_total"] <= chunk_size:
-            Y_lm = self.spharm_edges_probe(probe_edge)
-            # probe radial filters
-            radial_embedding = torch.cat(
-                (self.radial_basis_probe(probe_length), z_embedding), dim=-1
-            )
+        ].expand(-1, n_probe, -1)
 
-            radial_filters = self.edge_net(radial_embedding).reshape(
-                n_atom, n_probe, self.n_channels, self.l_max + 1
-            )
-            p = torch.einsum(
-                "ipl,ipl->ip",
-                (h_clm[:, None, :, :] * radial_filters[..., self.l_index]).sum(dim=-2),
-                Y_lm,
-            )
-        else:
-            atom_chunk_size = max(1, chunk_size // n_probe)
-            chunks = []
+        chunk_size = self.chunk_size_train if self.training else self.chunk_size_predict
+        atom_chunk_size = max(1, chunk_size // n_probe)
+        use_checkpoint = self.training and n_atom * n_probe > chunk_size
+        chunks = []
+        for start in range(0, n_atom, atom_chunk_size):
+            sl = slice(start, start + atom_chunk_size)
+            # Keep geometry outside checkpoint to avoid recomputing it in backward.
+            Y_lm = self.spharm_edges_probe(probe_edge[sl])
+            radial_basis = self.radial_basis_probe(probe_length[sl])
+            args = (Y_lm, radial_basis, z_embedding[sl], h_clm[sl])
+            if use_checkpoint:
+                p_chunk = checkpoint(self.compute_chunk, *args, use_reentrant=False)
+            else:
+                p_chunk = self.compute_chunk(*args)
+            chunks.append(p_chunk)
 
-            for start in range(0, n_atom, atom_chunk_size):
-                end = min(start + atom_chunk_size, n_atom)
-
-                pe_chunk = probe_edge[start:end]
-                pl_chunk = probe_length[start:end]
-                z_chunk = z_embedding[start:end]
-                h_chunk = h_clm[start:end]
-
-                if self.training:
-                    p_chunk = checkpoint(
-                        self.compute_chunk,
-                        pe_chunk,
-                        pl_chunk,
-                        z_chunk,
-                        h_chunk,
-                        use_reentrant=False,
-                    )
-                else:
-                    p_chunk = self.compute_chunk(pe_chunk, pl_chunk, z_chunk, h_chunk)
-
-                chunks.append(p_chunk)
-
-            p = torch.cat(chunks, dim=0)
+        p = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
 
         # Species embeddings can give nonzero contributions outside the cutoff.
         p = p.masked_fill(probe_length >= self.cutoff, 0.0)
