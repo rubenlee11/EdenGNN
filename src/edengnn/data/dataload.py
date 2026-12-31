@@ -1,5 +1,4 @@
 import torch, os, pathlib
-from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from vesin import NeighborList
 from pymatgen.core import Structure
@@ -32,18 +31,11 @@ def _collate_structures(samples):
 class ProbeBatches(torch.utils.data.Dataset):
     """Pack consecutive structures, keeping oversized structures on their own."""
 
-    def __init__(self, dataset, batch_size, max_probes, num_workers=0):
+    def __init__(self, dataset, batch_size, max_probes, counts):
         if batch_size < 1 or max_probes < 1:
             raise ValueError("batch_size and max_batch_probes must be positive")
         self.dataset = dataset
         self.batches = []
-        indices = range(len(dataset))
-        if num_workers and dataset.dft_software == "abacus":
-            with ThreadPoolExecutor(num_workers) as pool:
-                counts = list(pool.map(dataset.probe_count, indices))
-        else:
-            counts = map(dataset.probe_count, indices)
-
         start = total = 0
         for i, count in enumerate(counts):
             if i > start and (i - start == batch_size or total + count > max_probes):
@@ -93,7 +85,12 @@ def get_loader(cfg, stage, io_dft):
         and stage != "predict"
         and isinstance(dataset, DensityDataset)
     ):
-        dataset = ProbeBatches(dataset, batch_size, max_probes, num_workers)
+        key = f"path_{stage}_counts"
+        counts_path = cfg.data.get(key)
+        if not counts_path:
+            raise ValueError(f"Set data.{key} when using max_batch_probes")
+        counts = dataset.read_probe_counts(counts_path)
+        dataset = ProbeBatches(dataset, batch_size, max_probes, counts)
         batch_size = None  # Each item is already a list of structures.
     return DataLoader(
         dataset,
@@ -236,6 +233,31 @@ class DensityDataset(torch.utils.data.Dataset):
 
     def __len__(self):
         return len(self.paths)
+
+    def write_probe_counts(self, path):
+        """Precompute counts once per split and probe cutoff (Å)."""
+        with open(path, "w") as f:
+            print(self.radius, file=f)
+            for i, sample_path in enumerate(self.paths):
+                print(sample_path, self.probe_count(i), file=f)
+
+    def read_probe_counts(self, path):
+        """Read counts in split order without opening structure or density files."""
+        counts = []
+        with open(path) as f:
+            if float(f.readline()) != self.radius:
+                raise ValueError(f"{path}: expected probe cutoff {self.radius} Å")
+            for i, line in enumerate(f):
+                sample_path, count = line.rsplit(maxsplit=1)
+                if i >= len(self.paths) or sample_path != self.paths[i]:
+                    raise ValueError(f"{path}:{i + 2}: structure differs from split")
+                count = int(count)
+                if count <= 0:
+                    raise ValueError(f"{path}:{i + 2}: expected a positive probe count")
+                counts.append(count)
+        if len(counts) != len(self.paths):
+            raise ValueError(f"{path}: expected {len(self.paths)} counts, got {len(counts)}")
+        return counts
 
     def _probe_geometry(self, cell, grid_shape, pos):
         pos_n, grid = pos2n(cell, grid_shape, pos)

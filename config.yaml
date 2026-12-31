@@ -132,6 +132,11 @@ data:
   # batch_size caps structures per batch. Oversized structures run alone.
   max_batch_probes: null
 
+  # [check train] Required for dynamic batches. Generate with DensityDataset.write_probe_counts.
+  # First line is the probe cutoff in Å. Each following line contains a path and npb_total.
+  path_train_counts: null
+  path_val_counts: null
+
 optimize:
   # [check train] loss_train = \sum_i weight_train_i * loss_i
   # loss_val = \sum_i weight_val_i * loss_i
